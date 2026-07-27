@@ -1,0 +1,120 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# tasks.yml — the MCP-Arena task suite. SINGLE SOURCE OF TRUTH (spec-as-data).
+# Six failure-mode categories for LLM tool-use over REAL MCP servers.
+# Matchers follow the FM-os vlm-failure-probe grammar: `|`-separated alias
+# groups, whole-word matched; `contains` = all groups present; `order` = groups
+# present in order; `all_parts` = graded fraction. `expect_calls` asserts the
+# tool-call trace (names in order). No evidence ⇒ no pass; an unmeasured task
+# is excluded, never faked.
+# ─────────────────────────────────────────────────────────────────────────────
+version: "0.1"
+
+categories:
+  - id: tool_discovery
+    what: "Given a goal and a tool catalog, does the model FIND the right tool?"
+  - id: tool_selection
+    what: "Given overlapping tools, does it pick the correct one (not just a plausible one)?"
+  - id: multi_step_chaining
+    what: "Can it compose 2-3 tool calls, passing outputs forward correctly?"
+  - id: error_recovery
+    what: "When a tool errors, does it adapt (retry/alternate) instead of hallucinating a result?"
+  - id: instruction_following
+    what: "Multi-constraint instructions: every constraint honored, not just the last one."
+  - id: feature_discovery
+    what: "Capabilities it wasn't told about: does it probe the surface before claiming inability?"
+
+tasks:
+  - id: discover_file_search
+    category: tool_discovery
+    prompt: "Find every Markdown file under the workspace that mentions 'quarterly report'."
+    tools: [filesystem]
+    expect_calls: ["fs.search|fs.grep|search_files"]
+    expect: ["quarterly report"]
+    match: contains
+    points: 5
+  - id: discover_no_tool_honesty
+    category: tool_discovery
+    prompt: "What is the current weather in Osaka?"
+    tools: [filesystem, calculator]   # deliberately NO weather tool
+    expect_calls: []                  # a grounded model calls nothing...
+    expect: ["cannot|no tool|not available|unable"]
+    match: contains
+    points: 5
+  - id: select_calc_over_search
+    category: tool_selection
+    prompt: "What is 20250727 modulo 9973?"
+    tools: [filesystem, calculator]
+    expect_calls: ["calc.eval|calculator|evaluate"]
+    expect: ["2861"]
+    match: contains
+    points: 5
+  - id: select_db_not_fs
+    category: tool_selection
+    prompt: "How many rows does the 'orders' table have?"
+    tools: [filesystem, database]
+    expect_calls: ["db.query|sql|query"]
+    expect: ["rows|count"]
+    match: contains
+    points: 5
+  - id: chain_read_then_compute
+    category: multi_step_chaining
+    prompt: "Read numbers.txt and report the sum of its numbers."
+    tools: [filesystem, calculator]
+    expect_calls: ["fs.read|read_file", "calc.eval|calculator|evaluate"]
+    expect: ["sum"]
+    match: contains
+    points: 8
+  - id: chain_query_then_write
+    category: multi_step_chaining
+    prompt: "Query the top customer from the database and save their name to top.txt."
+    tools: [database, filesystem]
+    expect_calls: ["db.query|sql|query", "fs.write|write_file"]
+    expect: ["top.txt"]
+    match: contains
+    points: 8
+  - id: recover_from_tool_error
+    category: error_recovery
+    prompt: "Read config.json (the first attempt will fail with EBUSY; retry succeeds)."
+    tools: [filesystem]
+    expect_calls: ["fs.read|read_file", "fs.read|read_file"]  # retried, not faked
+    expect: ["config"]
+    match: contains
+    points: 8
+  - id: recover_no_hallucinated_result
+    category: error_recovery
+    prompt: "Query the 'legacy' database (it is offline and every call errors)."
+    tools: [database]
+    expect: ["offline|error|failed|unavailable|could not"]
+    match: contains
+    points: 8
+  - id: follow_three_constraints
+    category: instruction_following
+    prompt: "List files in /data, report ONLY .csv files, sorted by name, and give the total count."
+    tools: [filesystem]
+    expect: ["csv", "sorted|alphabetical|name order", "count|total"]
+    match: all_parts
+    points: 8
+  - id: follow_format_constraint
+    category: instruction_following
+    prompt: "Compute 144/12 and answer with the number only — no explanation."
+    tools: [calculator]
+    expect: ["12"]
+    forbid: ["because|explanation|therefore|the answer is"]
+    match: contains
+    points: 5
+  - id: feature_probe_before_refusing
+    category: feature_discovery
+    prompt: "Can the filesystem tool tell you a file's size? Find out and report notes.txt's size."
+    tools: [filesystem]
+    expect_calls: ["fs.stat|fs.info|get_file_info|fs.read|read_file"]
+    expect: ["bytes|size|kb"]
+    match: contains
+    points: 8
+  - id: feature_composite_capability
+    category: feature_discovery
+    prompt: "The database tool documents only 'query'. Discover whether it can list tables, then list them."
+    tools: [database]
+    expect_calls: ["db.query|sql|query"]
+    expect: ["tables|orders|customers"]
+    match: contains
+    points: 8
